@@ -277,6 +277,7 @@ function occK(t,k){
   }else if(t.rep==='monthly'){
     if(t.end){var e=t.end.split('-');if(k>kOf(+e[0],+e[1]-1))return null}
     label='Sabit';
+    if(t.ov&&t.ov[k]!=null)c=Math.round(t.ov[k]*100);
   }else if(diff!==0)return null;
   var date=t.date;
   if(diff!==0){var y=yOf(k),m=mOf(k);date=y+'-'+pad(m+1)+'-'+pad(Math.min(s.d,dim(y,m)))}
@@ -380,9 +381,13 @@ function periodNow(){
   return{sk:sk,start:dstr(new Date(yOf(sk),mOf(sk),P)),end:dstr(new Date(yOf(ek),mOf(ek),P-1))};
 }
 function payDate(a,k){
-  var dk=k,day;
-  if(a.due>0){day=a.due;if(a.cutoff>0&&a.due<=a.cutoff)dk=k+1}else if(a.cutoff>0)day=a.cutoff;else day=31;
-  var y=yOf(dk),m=mOf(dk);return dsOf(y,m,Math.min(day,dim(y,m)));
+  var y=yOf(k),m=mOf(k);
+  if(a.due>0){var dk=k+(a.cutoff>0&&a.due<=a.cutoff?1:0);return dsOf(yOf(dk),mOf(dk),Math.min(a.due,dim(yOf(dk),mOf(dk))))}
+  if(a.cutoff>0){ /* ödeme günü boşsa: kesimden sonraki ilk maaş gününde ödenir */
+    var P=Math.min(28,Math.max(1,+S.settings.payday||1)),cd=dsOf(y,m,Math.min(a.cutoff,dim(y,m))),c=dsOf(y,m,P);
+    if(c>cd)return c;var k2=k+1;return dsOf(yOf(k2),mOf(k2),P);
+  }
+  return dsOf(y,m,dim(y,m));
 }
 function stmtEst(a,k){
   var calc=0;itemsK(k).forEach(function(o){if(o.t.type==='expense'&&o.t.acc===a.id)calc+=o.c});
@@ -424,52 +429,59 @@ function isPaid(a,k){
   }
   return false;
 }
+function periodOfDate(ds){
+  var P=Math.min(28,Math.max(1,+S.settings.payday||1)),d=parse(ds),sk=d.d>=P?kOf(d.y,d.m):kOf(d.y,d.m)-1,ek=sk+1;
+  return{sk:sk,start:dsOf(yOf(sk),mOf(sk),P),end:dstr(new Date(yOf(ek),mOf(ek),P-1))};
+}
 function screenBugun(){
-  var td=today(),per=periodNow(),h='',P=Math.min(28,Math.max(1,+S.settings.payday||1));
+  var td=today(),tdp=parse(td),kt=kOf(tdp.y,tdp.m),per=periodNow(),h='',P=Math.min(28,Math.max(1,+S.settings.payday||1));
   var bal=S.settings.bal,hasBal=!!(bal&&bal.d);
   function inP(d){return d>=per.start&&d<=per.end}
+  /* hedef ekstre: bugün kartla yapılacak harcamanın yazılacağı ekstre; ufuk = o ekstrenin ödendiği dönemin sonu */
+  var prim=null;
+  S.accounts.forEach(function(a){if(a.type==='card'&&(!prim||(!(prim.cutoff>0)&&a.cutoff>0)))prim=a});
+  var tgt=null,H=per.end;
+  if(prim){
+    var kn=kt+(prim.cutoff>0&&tdp.d>prim.cutoff?1:0);tgt={a:prim,k:kn,date:payDate(prim,kn)};
+    if(tgt.date>td){var he=periodOfDate(tgt.date).end;if(he>H)H=he}
+  }
   var mn=null,k;
   S.tx.forEach(function(t){var b=baseK(t);if(mn===null||b<mn)mn=b});
   S.goals.forEach(function(g){var s=parse(g.from||td),b=kOf(s.y,s.m);if(mn===null||b<mn)mn=b});
   if(hasBal){var bd=parse(bal.d);mn=kOf(bd.y,bd.m)}
   var kmin=Math.min(per.sk,Math.max(per.sk-60,mn===null?per.sk:mn));
-  /* tüm nakit hareketleri: gelir, nakit/banka giderleri, kart ödemeleri, birikim payı */
   var ev=[];
-  for(k=kmin;k<=per.sk+1;k++)itemsK(k).forEach(function(o){
+  for(k=kmin;k<=per.sk+3;k++)itemsK(k).forEach(function(o){
     var t=o.t,a=A(t.acc),c=C(t.cat);
-    if(t.type==='income')ev.push({g:'inc',date:o.date,amt:o.c,name:t.title||c.name,an:a.name,ts:t.ts||0});
+    if(t.type==='income')ev.push({g:'inc',date:o.date,amt:o.c,name:t.title||c.name,an:a.name,ts:t.ts||0,tid:t.id,k:o.k,rep:t.rep,ov:!!(t.ov&&t.ov[o.k]!=null)});
     else if(a.type!=='card')ev.push({g:c.xfer?'pay':(t.rep==='monthly'?'fix':(t.rep==='inst'?'inst':'spend')),date:o.date,amt:o.c,name:t.title||c.name,an:a.name,ts:t.ts||0});
   });
   S.goals.forEach(function(g){
     if(!(g.monthly>0))return;var gf=g.from||per.start;
-    for(var kk=kmin;kk<=per.sk;kk++){var d=dsOf(yOf(kk),mOf(kk),P);if(d<=per.end&&(d>=gf||kk===per.sk))ev.push({g:'goal',date:d,amt:Math.round(g.monthly*100),name:'Birikim: '+g.name,an:'',ts:0})}
+    for(var kk=kmin;kk<=per.sk+3;kk++){var d=dsOf(yOf(kk),mOf(kk),P);if(d<=H&&(kk===per.sk||d>=gf))ev.push({g:'goal',date:d,amt:Math.round(g.monthly*100),name:'Birikim: '+g.name,an:'',ts:0})}
   });
   var anchor=null;
   if(!hasBal)ev.forEach(function(f){if(f.g==='inc'&&(anchor===null||f.date<anchor))anchor=f.date});
   function happened(f){if(f.date>td)return false;if(hasBal)return f.date>bal.d||(f.date===bal.d&&(f.ts||0)>(bal.at||0));return f.date>=per.start||(anchor!==null&&f.date>=anchor)}
-  var base=hasBal?bal.v:0,pIn=0,pOut=0,Tinc=0,Tout=0,U={inc:0,fix:0,inst:0,spend:0,goal:0,pay:0};
+  var base=hasBal?bal.v:0,pIn=0,pOut=0,U={inc:0,fix:0,inst:0,spend:0,goal:0,pay:0};
   ev.forEach(function(f){
     var isin=f.g==='inc',hp=happened(f);
     if(hp)base+=isin?f.amt:-f.amt;
-    if(inP(f.date)){
-      if(isin)Tinc+=f.amt;else Tout+=f.amt;
-      if(hp){if(isin)pIn+=f.amt;else pOut+=f.amt}
-      if(f.date>td){if(isin)U.inc+=f.amt;else U[f.g]+=f.amt}
-    }
+    if(inP(f.date)&&hp){if(isin)pIn+=f.amt;else pOut+=f.amt}
+    if(f.date>td&&f.date<=H){if(isin)U.inc+=f.amt;else U[f.g]+=f.amt}
   });
   var carry=base-(pIn-pOut);
-  /* ödenmemiş (ileri tarihli) kart ekstreleri */
+  /* ufuk içinde ödenecek, ödenmemiş kart ekstreleri */
   var cardUp=[],Wcard=0;
   S.accounts.forEach(function(a){
     if(a.type!=='card')return;
-    for(var kk=per.sk-2;kk<=per.sk+2;kk++){
-      var pd=payDate(a,kk);if(pd<=td||!inP(pd)||isPaid(a,kk))continue;
-      var e=stmtEst(a,kk);cardUp.push({a:a,k:kk,date:pd,amt:e.est,e:e});Wcard+=e.est;
+    for(var kk=kt-3;kk<=kt+3;kk++){
+      var pd=payDate(a,kk);if(pd<=td||pd>H||isPaid(a,kk))continue;
+      var e=stmtEst(a,kk);if(e.est<=0&&!(tgt&&tgt.a.id===a.id&&tgt.k===kk))continue;
+      cardUp.push({a:a,k:kk,date:pd,amt:e.est,e:e});Wcard+=e.est;
     }
   });
-  Tout+=Wcard;
-  /* günü geçmiş ama ödemesi girilmemiş ekstreler */
-  var unpaid=[],kt=kOf(now.getFullYear(),now.getMonth());
+  var unpaid=[];
   S.accounts.forEach(function(a){
     if(a.type!=='card')return;var lst=[];
     for(var kk=kt-3;kk<=kt+1;kk++){
@@ -479,22 +491,24 @@ function screenBugun(){
     }
     unpaid=unpaid.concat(lst.slice(-2));
   });
-  var cashBefore=base+U.inc-U.fix-U.inst-U.spend-U.goal-U.pay;
-  var free=cashBefore-Wcard,dl=Math.max(1,dayDiff(per.end,td)+1),daily=free>0?Math.round(free/dl):0;
-  var p=Tinc>0?Tout/Tinc:(Tout>0?2:0),cls=p>1?'over':p>=0.85?'warn':'ok',a0=parse(per.start),b0=parse(per.end);
+  var Uout=U.fix+U.inst+U.spend+U.goal+U.pay;
+  var cashBefore=base+U.inc-Uout,free=cashBefore-Wcard;
+  var dl=Math.max(1,dayDiff(H,td)+1),daily=free>0?Math.round(free/dl):0;
+  var avail=base+U.inc,p=avail>0?(Uout+Wcard)/avail:((Uout+Wcard)>0?2:0),cls=p>1?'over':p>=0.85?'warn':'ok';
+  var hd=parse(H);
   h+='<div class="hero"><small>Harcayabileceğin tutar (kart veya nakit)</small><div class="big">'+m$(free)+'</div>';
-  h+='<div style="font-size:13.5px;margin:-4px 0 12px;opacity:.95">Ay sonunda ekstren ödenebilsin diye kartla da nakitle de bu kadar harcayabilirsin · '+(free>0?'günlük ≈ <b>'+m$(daily)+'</b> · ':'')+dl+' gün kaldı</div>';
-  h+='<div class="two"><div><small>Dönem geliri</small><b>'+m$(Tinc)+'</b></div><div><small>Dönem çıkışı</small><b>'+m$(Tout)+'</b></div></div>';
-  h+='<div class="pbar '+cls+'"><i style="width:'+Math.min(100,Math.round(p*100))+'%"></i></div><div class="pt"><span>'+a0.d+' '+MS[a0.m]+' – '+b0.d+' '+MS[b0.m]+' dönemi</span><span>Çıkış / gelir: %'+Math.round(p*100)+'</span></div></div>';
+  if(tgt&&tgt.date>td){var pq=parse(tgt.date);h+='<div style="font-size:13.5px;margin:-4px 0 12px;opacity:.95">Şimdi kartla harcarsan <b>'+esc(tgt.a.name)+' '+MONTHS[mOf(tgt.k)]+' ekstresine</b> yazılır, '+pq.d+' '+MS[pq.m]+' tarihinde ödenir. '+hd.d+' '+MS[hd.m]+' tarihine kadar nakdin yetsin diye'+(free>0?' · günlük ≈ <b>'+m$(daily)+'</b>':'')+'</div>'}
+  else h+='<div style="font-size:13.5px;margin:-4px 0 12px;opacity:.95">'+hd.d+' '+MS[hd.m]+' tarihine kadar'+(free>0?' · günlük ≈ <b>'+m$(daily)+'</b>':'')+' · '+dl+' gün</div>';
+  h+='<div class="two"><div><small>Beklenen gelir</small><b>'+m$(U.inc)+'</b></div><div><small>Ödenecekler (ekstre dahil)</small><b>'+m$(Uout+Wcard)+'</b></div></div>';
+  h+='<div class="pbar '+cls+'"><i style="width:'+Math.min(100,Math.round(p*100))+'%"></i></div><div class="pt"><span>Şu an elde + beklenen gelir: '+m$(avail)+'</span><span>Ödenecek / eldeki: %'+Math.round(p*100)+'</span></div></div>';
   unpaid.forEach(function(u){
     h+='<div class="warnbox" style="display:flex;gap:10px;align-items:center;justify-content:space-between"><span>💳 '+esc(u.a.name)+' '+kLabel(u.k)+' ekstresi (≈'+m$(u.amt)+') ödendi mi? Ödemeyi girmezsen elinde görünen para fazla çıkar.</span><button class="pri" style="flex:none;padding:8px 12px" data-a="pay" data-acc="'+u.a.id+'" data-k="'+u.k+'">Ödendi</button></div>';
   });
-  if(Tinc===0&&!hasBal)h+='<div class="warnbox">💡 Maaşını “Gelir + Her ay tekrarlanır” olarak ekle (ayın '+P+'\'i). Rakam gelir girilince hesaplanır; devreden parayı da otomatik taşır.</div>';
-  S.accounts.forEach(function(a){
-    if(a.type!=='card'||!(a.cutoff>0))return;
-    var nd=parse(td),kn=kOf(nd.y,nd.m)+(nd.d>a.cutoff?1:0),pd=payDate(a,kn);
-    if(nd.d>a.cutoff&&pd>per.end){var q=parse(pd);h+='<div class="warnbox">💳 '+esc(a.name)+' kesimi geçti: şimdi kartla yapacağın harcamalar '+q.d+' '+MS[q.m]+' tarihli ekstreye yazılır, yani bir sonraki dönemin parasından düşer.</div>'}
+  ev.forEach(function(f){
+    if(f.g==='inc'&&f.rep==='monthly'&&!f.ov&&f.date<=td&&f.date>=per.start)
+      h+='<div class="warnbox" style="display:flex;gap:8px;align-items:center;justify-content:space-between"><span>💵 '+esc(f.name)+' yattı mı? Ortalama '+m$(f.amt)+' girili; gerçek tutar farklıysa yaz.</span><span style="display:flex;gap:6px;flex:none"><button class="pri" style="padding:8px 10px" data-a="incEdit" data-id="'+f.tid+'" data-k="'+f.k+'">Yaz</button><button style="padding:8px 10px" data-a="incSame" data-id="'+f.tid+'" data-k="'+f.k+'">Aynı</button></span></div>';
   });
+  if(!ev.some(function(f){return f.g==='inc'})&&!hasBal)h+='<div class="warnbox">💡 Maaşını “Gelir + Her ay tekrarlanır” olarak ekle (ayın '+P+'\'i, ortalama tutarla). Her ay gerçek tutarı sonradan düzeltebilirsin.</div>';
   h+=quickBar();
   function wl(ic,lb,v,sign,c2){return'<div class="fl"><span>'+ic+' '+lb+'</span><b class="'+(c2||'')+'">'+sign+m$(v)+'</b></div>'}
   h+='<div class="card"><h3>Bu rakam nasıl çıktı?</h3>';
@@ -502,39 +516,45 @@ function screenBugun(){
   if(pIn)h+=wl('💵','Bu dönem alınan gelir',pIn,'+','inc');
   if(pOut)h+=wl('🧾','Bu dönem ödenenler <small class="mut">(kira, kart ödemesi, nakit harcama…)</small>',pOut,'−','exp');
   h+='<div class="fl tot"><span>= Şu an elde</span><b class="'+(base<0?'exp':'')+'">'+m$(base)+'</b></div>';
-  if(U.inc)h+=wl('➕','Beklenen gelir',U.inc,'+','inc');
-  if(U.fix)h+=wl('📌','Kira, fatura vb. sabit giderler <small class="mut">(bekleyen)</small>',U.fix,'−','exp');
+  h+='<div class="hint" style="margin:6px 0 2px">Bundan sonra, '+hd.d+' '+MS[hd.m]+' tarihine kadar:</div>';
+  if(U.inc)h+=wl('➕','Beklenen gelir <small class="mut">(ortalama maaş dahil)</small>',U.inc,'+','inc');
+  if(U.fix)h+=wl('📌','Kira, fatura vb. sabit giderler',U.fix,'−','exp');
   if(U.inst)h+=wl('🧾','Taksitler (nakit/banka)',U.inst,'−','exp');
-  if(U.spend)h+=wl('🛒','Diğer nakit/banka harcamaları <small class="mut">(bekleyen)</small>',U.spend,'−','exp');
+  if(U.spend)h+=wl('🛒','Diğer nakit/banka harcamaları',U.spend,'−','exp');
   if(U.pay)h+=wl('💳','Planlı kart ödemeleri',U.pay,'−','exp');
   if(U.goal)h+=wl('🎯','Birikim hedefi payı',U.goal,'−','exp');
   h+='<div class="fl tot"><span>= Kart ödemesinden önce nakit</span><b class="'+(cashBefore<0?'exp':'')+'">'+m$(cashBefore)+'</b></div>';
-  if(Wcard)h+=wl('💳','Kart ekstre ödemeleri <small class="mut">(tahmini)</small>',Wcard,'−','exp');
+  cardUp.forEach(function(c){var d=parse(c.date);h+=wl('💳',esc(c.a.name)+' '+MONTHS[mOf(c.k)]+' ekstresi <small class="mut">('+d.d+' '+MS[d.m]+', tahmini)</small>',c.amt,'−','exp')});
   h+='<div class="fl tot"><span>= Harcayabileceğin (kart veya nakit)</span><b class="'+(free<0?'exp':'inc')+'">'+m$(free)+'</b></div>';
-  h+='<div class="hint">Artan para sonraki döneme kendiliğinden devreder. Kart ekstresini ödediğinde “Ödendi” düğmesiyle ya da “Kart ekstre ödemesi” kategorisiyle gider gir; ödenmiş ekstre ikinci kez düşülmez.'+(hasBal?'':' Bakiye yazmadıysan, ilk gelirinden itibaren girdiğin kayıtlar esas alınır.')+'</div><button class="ghost" data-a="bal">💰 Bakiyemi '+(hasBal?'güncelle':'yaz (isteğe bağlı)')+'</button></div>';
-  var all=ev.filter(function(f){return inP(f.date)}).sort(function(x,y){return x.date<y.date?-1:1});
-  h+='<details class="card"><summary style="font-weight:700;cursor:pointer">🔍 Bu dönemde sayılan tüm kalemler ('+(all.length+cardUp.length)+')</summary><div style="margin-top:8px">'+all.map(function(f){var d=parse(f.date);return'<div class="fl"><span>'+(f.date<=td?'✓':'⏳')+' '+d.d+' '+MS[d.m]+' · '+esc(f.name)+(f.an?' <small class="mut">'+esc(f.an)+'</small>':'')+'</span><b class="'+(f.g==='inc'?'inc':'exp')+'">'+(f.g==='inc'?'+':'−')+m$(f.amt)+'</b></div>'}).join('')+cardUp.map(function(c){var d=parse(c.date);return'<div class="fl"><span>⏳ '+d.d+' '+MS[d.m]+' · '+esc(c.a.name)+' ekstresi <small class="mut">tahmini</small></span><b class="exp">−'+m$(c.amt)+'</b></div>'}).join('')+'</div><div class="hint">Burada görmediğin bir kira ya da fatura varsa, “Her ay tekrarlanır” olarak ve nakit/banka hesabıyla eklenmiş mi kontrol et.</div></details>';
-  var up=ev.filter(function(f){return inP(f.date)&&f.date>td&&f.g!=='inc'&&f.g!=='goal'}).map(function(f){return{date:f.date,amt:f.amt,name:f.name,icon:f.g==='pay'?'💳':'🧾'}}).concat(cardUp.map(function(c){return{date:c.date,amt:c.amt,name:c.a.name+' ekstresi',icon:'💳',card:c}})).sort(function(x,y){return x.date<y.date?-1:1});
+  h+='<div class="hint">Kartla bu dönem yaptığın harcama, ekstre kesilince bir sonraki maaşınla ödeniyor; bu yüzden hesap sonraki maaşı (ortalama tutarla) ve onun dönemindeki giderleri de içeriyor. Maaş yatınca gerçek tutarı yazarsan rakam düzelir.'+(hasBal?'':' Bakiye yazmadıysan ilk gelirinden itibaren girdiğin kayıtlar esas alınır.')+'</div><button class="ghost" data-a="bal">💰 Bakiyemi '+(hasBal?'güncelle':'yaz (isteğe bağlı)')+'</button></div>';
+  var all=ev.filter(function(f){return f.date>=per.start&&f.date<=H}).sort(function(x,y){return x.date<y.date?-1:1});
+  h+='<details class="card"><summary style="font-weight:700;cursor:pointer">🔍 Hesaba katılan tüm kalemler ('+(all.length+cardUp.length)+')</summary><div style="margin-top:8px">'+all.map(function(f){var d=parse(f.date);return'<div class="fl"><span>'+(f.date<=td?'✓':'⏳')+' '+d.d+' '+MS[d.m]+' · '+esc(f.name)+(f.an?' <small class="mut">'+esc(f.an)+'</small>':'')+'</span><b class="'+(f.g==='inc'?'inc':'exp')+'">'+(f.g==='inc'?'+':'−')+m$(f.amt)+'</b></div>'}).join('')+cardUp.map(function(c){var d=parse(c.date);return'<div class="fl"><span>⏳ '+d.d+' '+MS[d.m]+' · '+esc(c.a.name)+' ekstresi <small class="mut">tahmini</small></span><b class="exp">−'+m$(c.amt)+'</b></div>'}).join('')+'</div><div class="hint">Burada görmediğin bir kira ya da fatura varsa, “Her ay tekrarlanır” olarak ve nakit/banka hesabıyla eklenmiş mi kontrol et.</div></details>';
+  var up=ev.filter(function(f){return f.date>td&&f.date<=H&&f.g!=='inc'&&f.g!=='goal'}).map(function(f){return{date:f.date,amt:f.amt,name:f.name,icon:f.g==='pay'?'💳':'🧾'}}).concat(cardUp.map(function(c){return{date:c.date,amt:c.amt,name:c.a.name+' ekstresi',icon:'💳',card:c}})).sort(function(x,y){return x.date<y.date?-1:1});
   h+='<div class="card"><h3>Yaklaşan ödemeler</h3>';
-  if(!up.length)h+='<div class="hint" style="margin:0">Bu dönemde bekleyen ödeme yok.</div>';
+  if(!up.length)h+='<div class="hint" style="margin:0">Bekleyen ödeme yok.</div>';
   up.forEach(function(f){
     var d=parse(f.date),dd=dayDiff(f.date,td),when=d.d+' '+MS[d.m]+' ('+(dd===0?'bugün':dd+' gün sonra')+')';
     if(f.card){
       var a=f.card.a,cut='';
-      if(a.cutoff>0){var cd=dsOf(yOf(f.card.k),mOf(f.card.k),Math.min(a.cutoff,dim(yOf(f.card.k),mOf(f.card.k)))),n=dayDiff(cd,td);cut=n>=0?' · kesime '+n+' gün':' · kesim geçti'}
+      if(a.cutoff>0){var cd=dsOf(yOf(f.card.k),mOf(f.card.k),Math.min(a.cutoff,dim(yOf(f.card.k),mOf(f.card.k)))),n=dayDiff(cd,td);cut=n>=0?' · kesime '+n+' gün':' · kesildi'}
       h+='<div class="srow" style="cursor:default"><div class="ic" style="background:'+a.color+'22">💳</div><div class="l"><b>'+esc(f.name)+'</b><small>'+when+' · girilen '+m$(f.card.e.calc)+(f.card.e.manual?' · banka '+m$(f.card.e.manual):'')+cut+'</small></div><b class="exp">'+m$(f.amt)+'</b></div>';
       h+='<button class="ghost" data-a="stmt" data-acc="'+a.id+'" data-k="'+f.card.k+'">✏️ Güncel dönem borcunu yaz</button>';
     }else h+='<div class="srow" style="cursor:default"><div class="ic" style="background:var(--soft)">'+f.icon+'</div><div class="l"><b>'+esc(f.name)+'</b><small>'+when+'</small></div><b class="exp">'+m$(f.amt)+'</b></div>';
   });
-  h+='<div class="hint">Kartta kesim gününden sonra yapacağın harcamalar bir sonraki ekstreye, yani gelecek dönemin parasından düşer.</div></div>';
+  h+='</div>';
   h+='<div class="card"><h3>🎯 Birikim hedefleri</h3>';
-  if(!S.goals.length)h+='<div class="hint" style="margin:0 0 8px">Henüz hedef yok. Aylık ayırdığın tutar serbest paradan düşer.</div>';
+  if(!S.goals.length)h+='<div class="hint" style="margin:0 0 8px">Henüz hedef yok. Aylık ayırdığın tutar harcayabileceğin tutardan düşer.</div>';
   S.goals.forEach(function(g){
     var pc=Math.min(100,pct(g.saved,g.target)),left=g.target-g.saved;
     h+='<div class="limit" data-a="goal" data-id="'+g.id+'" style="cursor:pointer"><div class="r"><b>'+esc(g.name)+'</b><span>'+m$(Math.round(g.saved*100))+' / '+m$(Math.round(g.target*100))+'</span></div><div class="bar"><i style="width:'+pc+'%;background:var(--pri)"></i></div><div class="hint" style="margin-top:3px">%'+pc+(g.monthly>0&&left>0?' · aylık '+m$(Math.round(g.monthly*100))+' ile ≈ '+Math.ceil(left/g.monthly)+' ay':'')+'</div></div>';
   });
   h+='<button class="ghost" data-a="goal" data-id="">+ Hedef ekle</button></div>';
   return h;
+}
+function incEditor(id,k){
+  var t=getTx(id);if(!t)return;var cur=(t.ov&&t.ov[k]!=null)?t.ov[k]:t.amount;ed={kind:'inc',id:id,k:k};
+  sheet('<h2>'+esc(t.title||C(t.cat).name)+' · '+kLabel(k)+'</h2><div class="hint">Tutarı her ay değişen gelir/giderler için: bu ayın gerçek tutarını yaz. Diğer aylar ortalama tutarla ('+fmt(Math.round(t.amount*100))+') hesaplanmaya devam eder.</div><label>Bu ayın tutarı (₺)</label><input id="eInc" class="money" type="text" inputmode="decimal" value="'+fmtMoneyStr(cur)+'"><div class="acts"><button data-a="sclose">Vazgeç</button><button class="pri" data-a="incSave">Kaydet</button></div>'+((t.ov&&t.ov[k]!=null)?'<div class="acts"><button data-a="incReset">Ortalamaya dön</button></div>':''));
+  setTimeout(function(){try{$('eInc').focus()}catch(e){}},50);
 }
 function payEditor(accId,k){
   var a=A(accId),e=stmtEst(a,k),pd=payDate(a,k),td=today();ed={kind:'pay',acc:accId,k:k};
@@ -607,7 +627,7 @@ function screenKart(){
     var instNow=its.filter(function(o){return o.t.rep==='inst'}).reduce(function(x,o){return x+o.c},0);
     var rem=0;insts.forEach(function(t){if(t.acc===a.id)rem+=remainingAfter(t,k)});
     var due='';
-    if(a.due>0){var dk=k+(a.cutoff>0&&a.due<=a.cutoff?1:0);due='Son ödeme: '+a.due+' '+MONTHS[mOf(dk)]+' '+yOf(dk)}
+    if(a.cutoff>0||a.due>0){var px=parse(payDate(a,k));due='Ödeme: '+px.d+' '+MONTHS[px.m]+' '+px.y+(a.due>0?'':' (maaş gününde)')}
     h+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:center"><h3 style="margin:0"><i class="dot" style="background:'+a.color+';width:12px;height:12px"></i>'+esc(a.name)+'</h3><span class="mut" style="font-size:13px">'+(a.cutoff>0?'Kesim: ayın '+a.cutoff+'\'i':'')+'</span></div>';
     h+='<div style="font-size:12.5px;color:var(--mut);margin-top:8px">'+kLabel(k)+' ekstresi</div><div style="font-size:26px;font-weight:800;letter-spacing:-.5px">'+m$(tot)+'</div>';
     if(due)h+='<div class="hint" style="margin:0 0 6px">📅 '+due+'</div>';
@@ -683,7 +703,7 @@ function screenYil(){
 function screenAyar(){
   var h='';
   h+='<div class="card"><h3>🎯 Aylık bütçe hedefi</h3><label style="margin-top:0">Aylık toplam gider hedefi (₺) — 0 = kapalı</label><input type="text" class="money" inputmode="decimal" data-bind="budget" value="'+fmtMoneyStr(S.settings.budget)+'" placeholder="Örn: 45.000"><div class="hint">Ay ekranında harcama ilerledikçe çubuk dolar, %80\'den sonra sarı, aşınca kırmızı olur.</div></div>';
-  h+='<div class="card"><h3>📅 Maaş günü</h3><label style="margin-top:0">Maaşın ayın kaçında yatıyor? (1-28)</label><input type="number" inputmode="numeric" min="1" max="28" data-bind="payday" value="'+(S.settings.payday||5)+'"><div class="hint">“Bugün” ekranı bütçe dönemini bu günden başlatır (örn. 5\'inden bir sonraki ayın 4\'üne). Kart ekstresini tam ödediğin varsayılır: ödeme günü yazılmadıysa kesim gününde sayılır.</div></div>';
+  h+='<div class="card"><h3>📅 Maaş günü</h3><label style="margin-top:0">Maaşın ayın kaçında yatıyor? (1-28)</label><input type="number" inputmode="numeric" min="1" max="28" data-bind="payday" value="'+(S.settings.payday||5)+'"><div class="hint">“Bugün” ekranı bütçe dönemini bu günden başlatır (örn. 5\'inden bir sonraki ayın 4\'üne). Kart ekstresini tam ödediğin varsayılır: ödeme günü yazılmadıysa ekstre, kesimden sonraki ilk maaş gününde ödenir.</div></div>';
   var inst=isStandalone();
   h+='<div class="card"><h3>📲 Uygulama olarak yükle</h3>'+(inst?'<div class="hint" style="margin:0">✅ Uygulama olarak çalışıyor.</div>':(deferredPrompt?'<button class="pri" style="width:100%" data-a="install">Ana ekrana uygulama olarak ekle</button>':'<div class="hint" style="margin:0"><b>Android (Chrome):</b> ⋮ menüsü → “Uygulamayı yükle”.<br><b>iPhone (Safari):</b> Paylaş → “Ana Ekrana Ekle”.</div>'))+'<div class="hint">Yükledikten sonra internet olmadan da açılır. iPhone\'da Safari ve yüklenen uygulamanın verisi ayrıdır; geçişte yedekle/geri yükle yap.</div></div>';
   h+='<div class="card"><h3>💳 Kart ve hesaplar</h3>';
@@ -747,7 +767,7 @@ function openForm(id,k){
   h+='<div class="acts"><button data-a="fcancel">Vazgeç</button><button class="pri" data-a="fsave">Kaydet</button></div>';
   if(t){
     h+='<div class="acts" style="flex-wrap:wrap">';
-    if(t.rep==='monthly')h+='<button data-a="raise">📈 Bu aydan itibaren yeni tutar</button><button data-a="endhere">⏹ Bu aydan itibaren bitir</button>';
+    if(t.rep==='monthly')h+='<button data-a="ovr">✏️ Sadece bu ayın tutarı</button><button data-a="raise">📈 Bu aydan itibaren yeni tutar</button><button data-a="endhere">⏹ Bu aydan itibaren bitir</button>';
     h+='<button class="danger" data-a="fdel">'+(t.rep==='once'?'Sil':'Tümünü sil')+'</button></div>';
     if(t.rep!=='once')h+='<div class="hint">Düzenleme ve silme tüm seriye uygulanır. Zam için “yeni tutar”ı kullan, geçmiş aylar değişmez.</div>';
   }
@@ -772,7 +792,7 @@ function syncForm(selCat){
   $('wAcc').style.display=type==='expense'?'block':'none';
   $('wInst').style.display=rep==='inst'?'block':'none';
   $('wMon').style.display=rep==='monthly'?'block':'none';
-  $('lAmt').textContent=rep==='inst'?(fc.mode==='monthly'?'Aylık taksit (₺)':'Toplam tutar (₺)'):'Tutar (₺)';
+  $('lAmt').textContent=rep==='inst'?(fc.mode==='monthly'?'Aylık taksit (₺)':'Toplam tutar (₺)'):(rep==='monthly'?'Aylık / ortalama tutar (₺)':'Tutar (₺)');
   hints();
 }
 function hints(){
@@ -842,7 +862,7 @@ function accEditor(id){
   var a=id?A(id):null;ed={kind:'acc',id:id||null,type:a?a.type:'card',color:a?a.color:PAL[S.accounts.length%PAL.length]};
   var h='<h2>'+(a?'Kartı düzenle':'Yeni kart / hesap')+'</h2><label>Ad</label><input id="eName" placeholder="Örn: Garanti Bonus" value="'+esc(a?a.name:'')+'">';
   h+='<label>Tür</label><div class="seg" id="eType">'+[['card','💳 Kredi kartı'],['cash','💵 Nakit'],['bank','🏦 Banka']].map(function(x){return'<button data-a="etype" data-v="'+x[0]+'">'+x[1]+'</button>'}).join('')+'</div>';
-  h+='<div id="eCard"><div class="row2"><div><label>Hesap kesim günü</label><input id="eCut" type="number" inputmode="numeric" min="0" max="31" placeholder="Örn: 15" value="'+(a&&a.cutoff?a.cutoff:'')+'"></div><div><label>Son ödeme günü</label><input id="eDue" type="number" inputmode="numeric" min="0" max="31" placeholder="Örn: 25" value="'+(a&&a.due?a.due:'')+'"></div></div><div class="hint">Boş bırakırsan harcamalar takvim ayına yazılır. Kesim günü girersen, o günden sonraki harcamalar bir sonraki ekstreye geçer.</div></div>';
+  h+='<div id="eCard"><div class="row2"><div><label>Hesap kesim günü</label><input id="eCut" type="number" inputmode="numeric" min="0" max="31" placeholder="Örn: 15" value="'+(a&&a.cutoff?a.cutoff:'')+'"></div><div><label>Son ödeme günü</label><input id="eDue" type="number" inputmode="numeric" min="0" max="31" placeholder="Örn: 25" value="'+(a&&a.due?a.due:'')+'"></div></div><div class="hint">Kesim günü girersen, o günden sonraki harcamalar bir sonraki ekstreye geçer. Son ödeme gününü boş bırakırsan ekstreyi kesimden sonraki ilk maaş gününde ödediğin varsayılır.</div></div>';
   h+='<label>Renk</label>'+dotsHtml(ed.color);
   h+='<div class="acts"><button data-a="sclose">Vazgeç</button><button class="pri" data-a="accSave">Kaydet</button></div>';
   if(a)h+='<div class="acts"><button class="danger" data-a="accDel">Sil</button></div>';
@@ -947,6 +967,11 @@ document.addEventListener('click',function(e){
     case'stmt':stmtEditor(el.dataset.acc,+el.dataset.k);break;
     case'stmtSave':var sv=parseMoney($('eStmt').value);if(sv>0)S.stmts[ed.key]=Math.round(sv*100);else delete S.stmts[ed.key];save();closeSheet();render();break;
     case'bal':balEditor();break;
+    case'ovr':incEditor(fc.id,fc.k);break;
+    case'incEdit':incEditor(id,+el.dataset.k);break;
+    case'incSame':var it=getTx(id);if(it){it.ov=it.ov||{};it.ov[+el.dataset.k]=it.amount;save();render()}break;
+    case'incSave':var it2=getTx(ed.id),iv=parseMoney($('eInc').value);if(it2&&iv>0){it2.ov=it2.ov||{};it2.ov[ed.k]=iv;save();closeSheet();$('mForm').className='modal';render()}else alert('Geçerli bir tutar gir.');break;
+    case'incReset':var it3=getTx(ed.id);if(it3&&it3.ov){delete it3.ov[ed.k];save();closeSheet();$('mForm').className='modal';render()}break;
     case'pay':payEditor(el.dataset.acc,+el.dataset.k);break;
     case'paySave':paySave();break;
     case'payDone':S.paid[ed.acc+':'+ed.k]=1;save();closeSheet();render();break;
