@@ -1,5 +1,5 @@
-// Uygulamayı güncelledikten sonra aşağıdaki sürüm numarasını artır (örn. butce-v3-2)
-var V = 'butce-v3-1';
+// Uygulamayı güncelledikten sonra aşağıdaki sürüm numarasını artır (örn. butce-v3-5)
+var V = 'butce-v3-5';
 var FILES = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png', 'icon-maskable-512.png', 'apple-touch-icon.png'];
 
 self.addEventListener('install', function (e) {
